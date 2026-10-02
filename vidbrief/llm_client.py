@@ -50,6 +50,7 @@ class LMStudioClient:
         ) as resp:
             resp.raise_for_status()
             pieces: List[str] = []
+            total_chars = 0
             # Важно: НЕ decode_unicode=True — requests декодирует каждый чанк
             # независимо, а граница HTTP-чанка может прийтись на середину
             # многобайтового UTF-8 символа (кириллица), что ломает JSON.
@@ -63,11 +64,15 @@ class LMStudioClient:
                 data = line[len("data: "):]
                 if data.strip() == "[DONE]":
                     break
-                delta = json.loads(data)["choices"][0].get("delta", {})
+                choices = json.loads(data).get("choices", [])
+                if not choices:
+                    continue
+                delta = choices[0].get("delta", {})
                 content = delta.get("content")
                 if content:
                     pieces.append(content)
+                    total_chars += len(content)
                     if on_chunk:
-                        on_chunk(sum(len(p) for p in pieces))
+                        on_chunk(total_chars)
 
         return "".join(pieces).strip()

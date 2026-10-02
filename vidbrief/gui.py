@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import shutil
 import sys
+from .desktop_theme import apply_theme
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
@@ -304,11 +305,25 @@ class QueueWorker(QThread):
             log_cb(f"Не удалось удалить временные файлы: {e}")
 
 
+class ModelsWorker(QThread):
+    loaded = Signal(list, str)
+
+    def __init__(self, url):
+        super().__init__()
+        self.url = url
+
+    def run(self):
+        try:
+            self.loaded.emit(LMStudioClient(base_url=self.url).list_models(), "")
+        except Exception as error:
+            self.loaded.emit([], str(error))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("VidBrief — перевод и выжимка видео")
-        self.resize(1200, 780)
+        self.resize(1380, 860)
         self.worker: Optional[QueueWorker] = None
         self.queue: List[QueueItem] = []
         self.selected_index: Optional[int] = None
@@ -435,6 +450,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.transcript_edit = QPlainTextEdit()
         self.transcript_edit.setReadOnly(True)
+        self.transcript_edit.setPlaceholderText("Добавьте видео в очередь — здесь появится расшифровка с таймкодами.")
         self.summary_edit = QPlainTextEdit()
         self.summary_edit.setReadOnly(True)
         self.translation_edit = QPlainTextEdit()
@@ -476,6 +492,8 @@ class MainWindow(QMainWindow):
             self._refresh_queue_list(select_last=True)
 
     def remove_selected(self):
+        if self.worker and self.worker.isRunning():
+            return
         row = self.queue_list.currentRow()
         if row < 0:
             return
@@ -486,6 +504,8 @@ class MainWindow(QMainWindow):
         self._refresh_queue_list()
 
     def clear_finished(self):
+        if self.worker and self.worker.isRunning():
+            return
         self.queue = [item for item in self.queue if item.status not in ("Готово", "Ошибка")]
         self._refresh_queue_list()
 
@@ -518,13 +538,21 @@ class MainWindow(QMainWindow):
     # ---------- обработка ----------
 
     def refresh_models(self):
-        try:
-            client = LMStudioClient(base_url=self.lmstudio_url_edit.text().strip())
-            models = client.list_models()
-        except Exception as e:
-            self.log_edit.appendPlainText(f"Не удалось получить список моделей LM Studio: {e}")
-            models = []
+        existing = getattr(self, "models_worker", None)
+        if existing is not None and existing.isRunning():
+            return
+        self.refresh_btn.setEnabled(False)
+        self.models_worker = ModelsWorker(self.lmstudio_url_edit.text().strip())
+        self.models_worker.loaded.connect(self._apply_models)
+        self.models_worker.finished.connect(lambda: self.refresh_btn.setEnabled(True))
+        self.models_worker.start()
 
+    def _apply_models(self, models, error):
+        if error:
+            self.log_edit.appendPlainText(f"Не удалось получить модели LM Studio: {error}")
+            return
+        previous_summary_model_combo = self.summary_model_combo.currentText()
+        previous_translate_model_combo = self.translate_model_combo.currentText()
         self.summary_model_combo.clear()
         self.translate_model_combo.clear()
         if models:
@@ -532,6 +560,11 @@ class MainWindow(QMainWindow):
             self.translate_model_combo.addItems(models)
             self._select_hint(self.summary_model_combo, models, DEFAULT_SUMMARY_MODEL_HINTS)
             self._select_hint(self.translate_model_combo, models, DEFAULT_TRANSLATE_MODEL_HINTS)
+
+        if previous_summary_model_combo:
+            self.summary_model_combo.setCurrentText(previous_summary_model_combo)
+        if previous_translate_model_combo:
+            self.translate_model_combo.setCurrentText(previous_translate_model_combo)
 
     @staticmethod
     def _select_hint(combo: QComboBox, models: list, hints: list):
@@ -556,6 +589,14 @@ class MainWindow(QMainWindow):
             chunk_chars = int(self.chunk_edit.text().strip())
         except ValueError:
             chunk_chars = 6000
+
+        if chunk_chars <= 400:
+            QMessageBox.warning(self, "VidBrief", "Размер куска должен быть больше 400 символов.")
+            return
+        if ((self.summary_check.isChecked() and not self.summary_model_combo.currentText().strip())
+                or (self.translate_check.isChecked() and not self.translate_model_combo.currentText().strip())):
+            QMessageBox.warning(self, "VidBrief", "Выберите модель LM Studio для включённых операций.")
+            return
 
         settings = dict(
             whisper_size=self.whisper_combo.currentText(),
@@ -619,11 +660,20 @@ class MainWindow(QMainWindow):
         if path:
             Path(path).write_text(text_edit.toPlainText(), encoding="utf-8")
 
+    def closeEvent(self, event):
+        workers = [self.worker, getattr(self, "models_worker", None)]
+        if any(worker is not None and worker.isRunning() for worker in workers):
+            QMessageBox.information(self, "Операция выполняется", "Дождитесь завершения обработки перед закрытием окна.")
+            event.ignore()
+            return
+        event.accept()
+
 
 def main():
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLE_SHEET)
     window = MainWindow()
+    apply_theme(window, 'VidBrief', 'От длинного видео — к ясным мыслям. Расшифровка, выжимка и перевод.', ('start_btn',))
     window.show()
     sys.exit(app.exec())
 

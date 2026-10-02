@@ -26,38 +26,34 @@ def _chunk_reporter(progress_cb: ProgressCb, label: str, step_chars: int = 300):
 
 
 def split_into_chunks(text: str, max_chars: int = 6000, overlap_chars: int = 400) -> List[str]:
-    """Режет текст на куски по границам предложений, не превышая max_chars.
+    """Split at sentence/word boundaries, with overlap inside the character limit.
 
-    overlap_chars — сколько символов с конца предыдущего куска повторить в начале
-    следующего, чтобы фраза, попавшая точно на границу разбиения, не обрезалась
-    и была видна модели целиком хотя бы в одном из кусков.
+    Hard-split oversized words and reject invalid limits. Empty input returns [].
     """
-    words = text.split()
-    chunks: List[str] = []
-    current: List[str] = []
-    current_len = 0
-    for w in words:
-        current.append(w)
-        current_len += len(w) + 1
-        if current_len >= max_chars and w.endswith((".", "!", "?")):
-            chunks.append(" ".join(current))
-            current, current_len = [], 0
-    if current:
-        chunks.append(" ".join(current))
-    chunks = chunks or [text]
-
-    if overlap_chars <= 0 or len(chunks) <= 1:
-        return chunks
-
-    overlapped = [chunks[0]]
-    for prev, curr in zip(chunks, chunks[1:]):
-        tail = prev[-overlap_chars:]
-        # не обрезаем слово посередине — откатываемся к первому пробелу
-        space_idx = tail.find(" ")
-        if space_idx != -1:
-            tail = tail[space_idx + 1:]
-        overlapped.append(f"{tail} {curr}" if tail else curr)
-    return overlapped
+    if max_chars <= 0 or not 0 <= overlap_chars < max_chars:
+        raise ValueError("Размер куска должен быть положительным, перекрытие — меньше размера.")
+    text = text.strip()
+    chunks = []
+    start = 0
+    while start < len(text):
+        end = min(start + max_chars, len(text))
+        if end < len(text):
+            lower = start + max(overlap_chars + 1, max_chars // 2)
+            sentence = max(text.rfind(mark, lower, end) for mark in (". ", "! ", "? ", "\n"))
+            word = text.rfind(" ", lower, end)
+            boundary = sentence if sentence >= 0 else word
+            if boundary >= 0:
+                end = boundary + 1
+        chunks.append(text[start:end].strip())
+        if end == len(text):
+            break
+        next_start = max(start + 1, end - overlap_chars)
+        if overlap_chars:
+            space = text.find(" ", next_start, end)
+            if space >= 0:
+                next_start = space + 1
+        start = next_start
+    return chunks
 
 
 def translate_text(
@@ -69,7 +65,7 @@ def translate_text(
     overlap_chars: int = 400,
     progress_cb: ProgressCb = None,
 ) -> str:
-    chunks = split_into_chunks(text, chunk_chars, overlap_chars)
+    chunks = split_into_chunks(text, chunk_chars, 0)
     system = (
         f"Ты профессиональный переводчик. Переведи текст на {target_lang}, "
         "сохраняя смысл, стиль и разбиение на абзацы. Не добавляй ничего от себя, "
