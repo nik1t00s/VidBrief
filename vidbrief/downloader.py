@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tempfile
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -71,8 +72,19 @@ def download_audio(url: str, progress_cb: Optional[Callable[[str], None]] = None
         }],
     }
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+    class QuietLogger:
+        def debug(self, message): pass
+        def warning(self, message): pass
+        def error(self, message): pass
+    ydl_opts.update(logger=QuietLogger(), cachedir=False, retries=2, fragment_retries=2)
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+        if not (out_dir / "audio.wav").is_file():
+            raise FileNotFoundError("Не удалось получить WAV для распознавания.")
+    except BaseException:
+        shutil.rmtree(out_dir)
+        raise
 
     audio_path = out_dir / "audio.wav"
     if not audio_path.exists():

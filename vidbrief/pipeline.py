@@ -92,6 +92,8 @@ def summarize_text(
     """Map-reduce суммаризация: сначала выжимка каждого куска, затем сведение в единый текст."""
     chunks = split_into_chunks(text, chunk_chars, overlap_chars)
 
+    if not chunks:
+        return ""
     if len(chunks) == 1:
         _log(progress_cb, "Делаю выжимку (текст помещается за один проход)...")
         system = (
@@ -100,7 +102,7 @@ def summarize_text(
             "ключевых тезисов, при необходимости — выводы. Не выдумывай факты, которых нет в тексте."
         )
         on_chunk = _chunk_reporter(progress_cb, "Выжимка")
-        return client.chat(model, system, text, temperature=0.3, on_chunk=on_chunk)
+        return client.chat(model, system, chunks[0], temperature=0.3, on_chunk=on_chunk)
 
     # Map: выжимка каждого куска
     partials = []
@@ -124,7 +126,18 @@ def summarize_text(
         "маркированный список ключевых тезисов по всему видео (убери повторы и противоречия, "
         "сохрани хронологию, если это важно), и при наличии — итоговые выводы/рекомендации."
     )
-    on_chunk = _chunk_reporter(progress_cb, "Сведение в единую выжимку")
-    return client.chat(
-        model, reduce_system, combined, temperature=0.3, max_tokens=4000, on_chunk=on_chunk
-    )
+    for round_number in range(12):
+        batches = split_into_chunks(combined, chunk_chars, 0)
+        if len(batches) == 1:
+            return client.chat(model, reduce_system, batches[0], temperature=0.3,
+                               max_tokens=4000, on_chunk=_chunk_reporter(progress_cb, "Сведение"))
+        reduced = []
+        for index, batch in enumerate(batches, 1):
+            _log(progress_cb, f"Сведение: проход {round_number + 1}, часть {index}/{len(batches)}...")
+            reduced.append(client.chat(model, reduce_system + " Сожми текст не менее чем вдвое.",
+                                       batch, temperature=0.3, max_tokens=max(64, chunk_chars // 8)))
+        next_combined = "\n\n".join(reduced)
+        if len(next_combined) >= len(combined):
+            raise ValueError("Модель не сокращает промежуточную выжимку. Увеличьте размер части или выберите другую модель.")
+        combined = next_combined
+    raise ValueError("Не удалось свести длинную выжимку за 12 проходов.")

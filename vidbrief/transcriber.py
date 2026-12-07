@@ -15,7 +15,10 @@ if sys.platform == "win32":
 
     _bin_dirs = []
     for _pkg in ("nvidia.cublas", "nvidia.cudnn"):
-        _spec = importlib.util.find_spec(_pkg)
+        try:
+            _spec = importlib.util.find_spec(_pkg)
+        except ModuleNotFoundError:
+            _spec = None
         if _spec and _spec.submodule_search_locations:
             _bin_dir = Path(list(_spec.submodule_search_locations)[0]) / "bin"
             if _bin_dir.is_dir():
@@ -24,7 +27,7 @@ if sys.platform == "win32":
     if _bin_dirs:
         os.environ["PATH"] = os.pathsep.join(_bin_dirs) + os.pathsep + os.environ.get("PATH", "")
 
-from faster_whisper import WhisperModel
+
 
 
 @dataclass
@@ -58,8 +61,9 @@ _model_cache: dict[tuple[str, str], WhisperModel] = {}
 def _get_model(model_size: str, device: str) -> WhisperModel:
     key = (model_size, device)
     if key not in _model_cache:
+        from faster_whisper import WhisperModel
         compute_type = "float16" if device == "cuda" else "int8"
-        _model_cache[key] = WhisperModel(model_size, device=device, compute_type=compute_type)
+        _model_cache[key] = WhisperModel(model_size, device=device, compute_type=compute_type, download_root=os.environ.get("VIDBRIEF_MODEL_CACHE"))
     return _model_cache[key]
 
 
